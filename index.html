@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LDPC 信念傳播解碼器 LDPC Decoder</title>
+<style>
+:root{--bg:#081410;--panel:#10231c;--panel2:#163025;--ink:#e6fff3;--mut:#93bda9;--acc:#3ddc97;--acc2:#ffd166;--bad:#ff7a90;--line:#24503d}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(1000px 500px at 85% -10%,#175c3d,transparent),var(--bg);color:var(--ink);font-family:system-ui,-apple-system,"Noto Sans TC","PingFang TC",sans-serif;line-height:1.55}
+header{padding:28px 18px 8px;max-width:1120px;margin:auto}h1{margin:0;font-size:clamp(24px,4.5vw,40px)}h1 .en{color:var(--acc)}
+.sub{color:var(--mut);max-width:860px}.wrap{max-width:1120px;margin:auto;padding:14px 18px 30px;display:grid;gap:16px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:820px){.grid{grid-template-columns:1fr}}
+.card{background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--line);border-radius:16px;padding:16px;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+h2{margin:0 0 10px;font-size:19px}h3{margin:14px 0 6px;font-size:15px;color:var(--acc2)}
+label{display:block;font-size:13px;color:var(--mut);margin:10px 0 4px}
+select,input{width:100%;background:#0a1c14;color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:9px 11px;font:inherit}
+input[type=range]{padding:0;accent-color:var(--acc)}
+button{background:var(--acc);color:#03240f;border:0;border-radius:10px;padding:10px 16px;font-weight:700;cursor:pointer}
+button.ghost{background:transparent;color:var(--acc2);border:1px solid var(--acc2)}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.row>*{flex:1}.row button{flex:0 0 auto}
+.stat{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:10px;margin-top:10px}
+.stat div{background:#0a1c14;border:1px solid var(--line);border-radius:12px;padding:10px}.stat b{display:block;font-size:18px}.stat span{font-size:12px;color:var(--mut)}
+canvas{width:100%;height:auto;background:#07170f;border:1px solid var(--line);border-radius:12px}
+.mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;word-break:break-all}
+.note{color:var(--mut);font-size:13px}.ok{color:var(--acc);font-weight:700}.err{color:var(--bad);font-weight:700}
+footer{max-width:1120px;margin:auto;padding:0 18px 34px;color:var(--mut);font-size:13px}
+code{background:#0a1c14;padding:1px 6px;border-radius:6px}
+.bits span{display:inline-block;width:15px;height:15px;line-height:15px;text-align:center;margin:1px;border-radius:4px;font-size:10px;background:#0a1c14;border:1px solid var(--line)}
+.bits span.one{background:var(--acc);color:#03240f}.bits span.wrong{background:var(--bad);color:#2b000a}
+</style>
+</head>
+<body>
+<header>
+<h1>LDPC 信念傳播解碼器 <span class="en">LDPC Decoder</span></h1>
+<p class="sub">在 Tanner 圖上以 sum-product / min-sum 訊息傳遞解碼正規 LDPC 碼：變數節點彙總通道 LLR 與校驗訊息，校驗節點以 tanh 乘積（或 min-sum 近似）回傳外在資訊，迭代至 syndrome 為零或達上限。</p>
+</header>
+<main class="wrap">
+<div class="grid">
+<section class="card">
+<h2>① 碼與通道設定</h2>
+<label for="codeSel">LDPC 碼（正規 (d<sub>v</sub>,d<sub>c</sub>)，隨機建構、固定種子）</label>
+<select id="codeSel">
+<option value="96,3,6">n=96, (3,6) 碼率 ≈1/2</option>
+<option value="192,3,6" selected>n=192, (3,6) 碼率 ≈1/2</option>
+<option value="192,2,4">n=192, (2,4) 碼率 ≈1/2（環路效應明顯）</option>
+<option value="192,3,4">n=192, (3,4) 碼率 ≈1/4（更強保護）</option>
+<option value="384,3,6">n=384, (3,6) 碼率 ≈1/2（較長碼、瀑布更陡）</option>
+</select>
+<label for="channel">通道</label>
+<select id="channel"><option value="awgn">BPSK + AWGN</option><option value="bsc">BSC（硬判決 LLR）</option></select>
+<label for="ebn0">E<sub>b</sub>/N₀：<b id="ebn0Val">2.0 dB</b>（BSC 時換算交叉機率）</label>
+<input type="range" id="ebn0" min="-1" max="6" step="0.25" value="2">
+<label for="method">解碼演算法</label>
+<select id="method">
+<option value="sum-product">Sum-product（精確 tanh 更新）</option>
+<option value="min-sum">Min-sum（取最小絕對值）</option>
+<option value="norm-min-sum">Normalized min-sum（×0.75）</option>
+</select>
+<label for="iters">最大迭代次數：<b id="itersVal">50</b></label>
+<input type="range" id="iters" min="1" max="100" step="1" value="50">
+<div class="row" style="margin-top:12px">
+<button id="decodeBtn">▶ 傳送一幀並解碼</button>
+<button id="newCodeBtn" class="ghost">換隨機種子重建碼</button>
+</div>
+<p class="note">編碼由 H 的零空間基底（GF(2) 高斯消去）產生隨機碼字；解碼每輪檢查 syndrome H·ĉ=0 提前停止。</p>
+</section>
+
+<section class="card">
+<h2>② 單幀解碼結果</h2>
+<div class="stat">
+<div><b id="rate">—</b><span>實際碼率 k/n</span></div>
+<div><b id="rawErr">—</b><span>通道原始位元錯誤</span></div>
+<div><b id="decErr">—</b><span>解碼後位元錯誤</span></div>
+<div><b id="usedIter">—</b><span>使用迭代次數</span></div>
+<div><b id="syn">—</b><span>Syndrome 重量</span></div>
+<div><b id="sigma">—</b><span>雜訊 σ（AWGN）</span></div>
+</div>
+<p id="verdict" class="note"></p>
+<h3>傳送碼字 c</h3><div class="bits" id="txBits"></div>
+<h3>硬判決接收（紅＝被通道翻轉）</h3><div class="bits" id="rxBits"></div>
+<h3>解碼結果 ĉ（紅＝仍錯誤）</h3><div class="bits" id="decBits"></div>
+</section>
+</div>
+
+<section class="card">
+<h2>③ Tanner 圖與訊息傳遞（小碼示意，n=24）</h2>
+<canvas id="tannerCanvas" width="1000" height="380"></canvas>
+<div class="row" style="margin-top:10px">
+<button id="stepBtn" class="ghost">單步迭代（小碼）</button>
+<span class="note" id="stepInfo">圓＝變數節點（綠 0／黃 1，大小∝|LLR|），方＝校驗節點（紅＝未滿足）。教學模型示意圖，邊為小碼的 H。</span>
+</div>
+</section>
+
+<section class="card">
+<h2>④ BER 瀑布曲線（Monte Carlo）</h2>
+<div class="row">
+<div><label for="frames">每點幀數</label>
+<select id="frames"><option value="60">60（快）</option><option value="200" selected>200</option><option value="600">600（平滑，較慢）</option></select></div>
+<button id="berBtn">▶ 模擬 BER 曲線</button>
+</div>
+<canvas id="berCanvas" width="1000" height="400" style="margin-top:10px"></canvas>
+<p class="note" id="berNote">綠線＝LDPC 解碼後 BER（Monte Carlo 實測，教學模型），灰線＝未編碼 BPSK 理論值 Q(√(2E<sub>b</sub>/N₀))。瀑布區（waterfall）是迭代解碼的門檻效應；短碼與圖中短環路造成誤差地板（error floor）。BER=0 的點以 1/(總位元數) 上限繪製並標記。</p>
+<div id="berTable" class="mono"></div>
+</section>
+
+<section class="card">
+<h2>⑤ 原理速記</h2>
+<p class="note">校驗節點更新：L<sub>c→v</sub> = 2·atanh( Π tanh(L<sub>v′→c</sub>/2) )，min-sum 以「符號乘積 × 最小 |L|」近似（系統性高估，故 normalized 版乘 0.75 修正）。變數節點更新：L<sub>v→c</sub> = L<sub>ch</sub> + Σ<sub>c′≠c</sub> L<sub>c′→v</sub>（排除自身訊息即「外在資訊」原則）。圖有環時訊息不再獨立，信念傳播只是近似——環越短、碼越短，近似越差，這正是 (2,4) 碼與短碼表現較差的原因。</p>
+</section>
+</main>
+<footer>
+<p>免責聲明：本網站為非營利教育用途之教學模型，LDPC 碼為隨機建構之示意碼（非 DVB-S2 / 5G NR 等標準碼），BER 為本機 Monte Carlo 模擬結果，僅供學習參考，不代表任何實際通訊系統性能。</p>
+</footer>
+<script>
+"use strict";
+function mulberry32(seed){var a=seed>>>0;return function(){a|=0;a=a+0x6D2B79F5|0;var t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+function gaussian(rng){var u=0,v=0;while(u===0)u=rng();while(v===0)v=rng();return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v);}
+function qFunction(x){ // Q(x)=0.5*erfc(x/sqrt2), erf via Abramowitz-Stegun 7.1.26
+  var z=Math.abs(x)/Math.SQRT2,t=1/(1+0.3275911*z);
+  var poly=t*(0.254829592+t*(-0.284496736+t*(1.421413741+t*(-1.453152027+t*1.061405429))));
+  var erf=1-poly*Math.exp(-z*z);
+  var q=0.5*(1-erf);return x<0?1-q:q;
+}
+function uncodedBer(ebn0Db){return qFunction(Math.sqrt(2*Math.pow(10,ebn0Db/10)));}
+/* Regular LDPC via configuration model with rejection of multi-edges. */
+function makeLDPC(n,dv,dc,seed){
+  var m=Math.round(n*dv/dc);
+  if(m*dc!==n*dv)throw new Error("n*dv 必須等於 m*dc");
+  var rng=mulberry32(seed==null?12345:seed);
+  for(var attempt=0;attempt<500;attempt++){
+    var remaining=new Array(m).fill(dc),varChecks=[],checkVars=[],ok=true;
+    for(var c=0;c<m;c++)checkVars.push([]);
+    for(var v=0;v<n&&ok;v++){
+      var chosen=[];
+      for(var slot=0;slot<dv;slot++){
+        var pick=-1;
+        for(var t=0;t<60&&pick<0;t++){
+          var cand=Math.floor(rng()*m);
+          if(remaining[cand]>0&&chosen.indexOf(cand)<0)pick=cand;
+        }
+        if(pick<0){ // fallback scan from random offset
+          var start=Math.floor(rng()*m);
+          for(var k=0;k<m;k++){var cc=(start+k)%m;if(remaining[cc]>0&&chosen.indexOf(cc)<0){pick=cc;break;}}
+        }
+        if(pick<0){ok=false;break;}
+        chosen.push(pick);remaining[pick]--;
+      }
+      if(!ok)break;
+      varChecks.push(chosen);
+      chosen.forEach(function(cc){checkVars[cc].push(v);});
+    }
+    if(!ok||remaining.some(function(r){return r!==0;}))continue;
+    var H=[];for(c=0;c<m;c++){var row=new Array(n).fill(0);checkVars[c].forEach(function(vv){row[vv]=1;});H.push(row);}
+    var basis=nullspaceBasis(H,n,m);
+    var code={n:n,m:m,dv:dv,dc:dc,H:H,varChecks:varChecks,checkVars:checkVars,basis:basis,k:basis.length,rate:basis.length/n,seed:seed};
+    buildEdgeIndex(code);
+    return code;
+  }
+  throw new Error("建構 LDPC 失敗，請換種子");
+}
+function buildEdgeIndex(code){
+  var edgeVar=[],edgeCheck=[],varEdges=[],checkEdges=[];
+  for(var v=0;v<code.n;v++){varEdges.push([]);code.varChecks[v].forEach(function(c){
+    varEdges[v].push(edgeVar.length);edgeVar.push(v);edgeCheck.push(c);});}
+  for(var c=0;c<code.m;c++)checkEdges.push([]);
+  edgeCheck.forEach(function(c,e){checkEdges[c].push(e);});
+  code.edgeVar=edgeVar;code.edgeCheck=edgeCheck;code.varEdges=varEdges;code.checkEdges=checkEdges;code.numEdges=edgeVar.length;
+}
+function nullspaceBasis(H,n,m){
+  var A=H.map(function(r){return r.slice();}),pivotCol=[],row=0;
+  for(var col=0;col<n&&row<m;col++){
+    var sel=-1;for(var i=row;i<m;i++)if(A[i][col]){sel=i;break;}
+    if(sel<0)continue;
+    var tmp=A[row];A[row]=A[sel];A[sel]=tmp;
+    for(i=0;i<m;i++)if(i!==row&&A[i][col])for(var j=col;j<n;j++)A[i][j]^=A[row][j];
+    pivotCol.push(col);row++;
+  }
+  var isPivot=new Array(n).fill(false);pivotCol.forEach(function(c){isPivot[c]=true;});
+  var basis=[];
+  for(var free=0;free<n;free++){if(isPivot[free])continue;
+    var vec=new Array(n).fill(0);vec[free]=1;
+    pivotCol.forEach(function(pc,r){if(A[r][free])vec[pc]=1;});
+    basis.push(vec);
+  }
+  return basis;
+}
+function encodeRandom(code,rng){
+  var c=new Array(code.n).fill(0);
+  code.basis.forEach(function(b){if(rng()<0.5)for(var i=0;i<code.n;i++)c[i]^=b[i];});
+  return c;
+}
+function syndromeWeight(code,bits){
+  var w=0;for(var c=0;c<code.m;c++){var s=0,vs=code.checkVars[c];for(var i=0;i<vs.length;i++)s^=bits[vs[i]];w+=s;}return w;
+}
+function channelLLR(code,codeword,ebn0Db,channel,rng){
+  var rate=code.rate,ebn0=Math.pow(10,ebn0Db/10);
+  var sigma=Math.sqrt(1/(2*rate*ebn0));
+  var llr=new Array(code.n),hard=new Array(code.n);
+  if(channel==="bsc"){
+    var p=uncodedBer(ebn0Db),L=Math.log((1-p)/p);
+    for(var i=0;i<code.n;i++){var flip=rng()<p?1:0;hard[i]=codeword[i]^flip;llr[i]=hard[i]?-L:L;}
+  }else{
+    for(i=0;i<code.n;i++){var y=(codeword[i]?-1:1)+sigma*gaussian(rng);llr[i]=2*y/(sigma*sigma);hard[i]=y<0?1:0;}
+  }
+  return{llr:llr,hard:hard,sigma:sigma};
+}
+function decodeLLR(code,llr,opts){
+  opts=opts||{};var method=opts.method||"sum-product",maxIter=opts.maxIter||50;
+  if(!code.varEdges)buildEdgeIndex(code);
+  var n=code.n,m=code.m,E=code.numEdges;
+  var v2c=new Float64Array(E),c2v=new Float64Array(E);
+  for(var e=0;e<E;e++)v2c[e]=llr[code.edgeVar[e]];
+  var total=llr.slice(),hard=llr.map(function(v){return v<0?1:0;});
+  var syn=syndromeWeight(code,hard),iterUsed=0;
+  var snapshots=opts.snapshots?[{iter:0,total:total.slice(),hard:hard.slice(),syn:syn}]:null;
+  for(var iter=1;iter<=maxIter;iter++){
+    if(syn===0)break;
+    iterUsed=iter;
+    for(var c=0;c<m;c++){
+      var es=code.checkEdges[c];
+      for(var i=0;i<es.length;i++){
+        var out;
+        if(method==="sum-product"){
+          var prod=1;
+          for(var j=0;j<es.length;j++)if(j!==i){var mm=v2c[es[j]];prod*=Math.tanh((mm>18?18:mm<-18?-18:mm)/2);}
+          if(prod>0.999999999)prod=0.999999999;else if(prod<-0.999999999)prod=-0.999999999;
+          out=2*Math.atanh(prod);
+        }else{
+          var sign=1,min=Infinity;
+          for(j=0;j<es.length;j++)if(j!==i){var mv=v2c[es[j]];if(mv<0)sign=-sign;var av=mv<0?-mv:mv;if(av<min)min=av;}
+          out=sign*min*(method==="norm-min-sum"?0.75:1);
+        }
+        c2v[es[i]]=out>50?50:out<-50?-50:out;
+      }
+    }
+    for(var v=0;v<n;v++){
+      var ves=code.varEdges[v],sum=llr[v];
+      for(var a=0;a<ves.length;a++)sum+=c2v[ves[a]];
+      total[v]=sum;
+      for(a=0;a<ves.length;a++){var val=sum-c2v[ves[a]];v2c[ves[a]]=val>50?50:val<-50?-50:val;}
+      hard[v]=sum<0?1:0;
+    }
+    syn=syndromeWeight(code,hard);
+    if(snapshots)snapshots.push({iter:iter,total:total.slice(),hard:hard.slice(),syn:syn});
+  }
+  return{bits:hard,total:total,iterations:iterUsed,syndrome:syn,converged:syn===0,snapshots:snapshots};
+}
+function simulateBER(code,points,frames,opts){
+  opts=opts||{};var rng=mulberry32(opts.seed==null?999:opts.seed);
+  return points.map(function(db){
+    var bitErr=0,frameErr=0;
+    for(var f=0;f<frames;f++){
+      var cw=opts.zeroCodeword?new Array(code.n).fill(0):encodeRandom(code,rng);
+      var ch=channelLLR(code,cw,db,opts.channel||"awgn",rng);
+      var dec=decodeLLR(code,ch.llr,{method:opts.method||"sum-product",maxIter:opts.maxIter||50});
+      var e=0;for(var i=0;i<code.n;i++)if(dec.bits[i]!==cw[i])e++;
+      bitErr+=e;if(e>0)frameErr++;
+    }
+    var totalBits=frames*code.n;
+    return{ebn0:db,ber:bitErr/totalBits,fer:frameErr/frames,bitErrors:bitErr,totalBits:totalBits,frames:frames};
+  });
+}
+var state={code:null,seed:20261214,small:null,smallSnapshots:null,smallIdx:0,ber:null};
+function $(id){return document.getElementById(id);}
+function settings(){
+  var parts=$("codeSel").value.split(",").map(Number);
+  return{n:parts[0],dv:parts[1],dc:parts[2],channel:$("channel").value,ebn0:parseFloat($("ebn0").value),
+    method:$("method").value,iters:parseInt($("iters").value,10)};
+}
+function buildCode(){
+  var s=settings();state.code=makeLDPC(s.n,s.dv,s.dc,state.seed);
+  $("rate").textContent=state.code.rate.toFixed(3)+" ("+state.code.k+"/"+state.code.n+")";
+}
+function renderBits(el,bits,ref){
+  el.innerHTML=bits.map(function(b,i){
+    var cls=b?"one":"";if(ref&&b!==ref[i])cls="wrong";
+    return '<span class="'+cls+'">'+b+"</span>";
+  }).join("");
+}
+function runFrame(){
+  if(!state.code)buildCode();
+  var s=settings(),rng=mulberry32((Math.random()*1e9)|0);
+  var cw=encodeRandom(state.code,rng);
+  var ch=channelLLR(state.code,cw,s.ebn0,s.channel,rng);
+  var dec=decodeLLR(state.code,ch.llr,{method:s.method,maxIter:s.iters});
+  var raw=0,decE=0;for(var i=0;i<state.code.n;i++){if(ch.hard[i]!==cw[i])raw++;if(dec.bits[i]!==cw[i])decE++;}
+  $("rawErr").textContent=raw+" / "+state.code.n;
+  $("decErr").textContent=decE+" / "+state.code.n;
+  $("usedIter").textContent=dec.iterations;
+  $("syn").textContent=dec.syndrome;
+  $("sigma").textContent=s.channel==="awgn"?ch.sigma.toFixed(3):"—";
+  $("verdict").innerHTML=decE===0?'<span class="ok">✓ 完全還原碼字</span>（syndrome=0'+(dec.converged?"，第 "+dec.iterations+" 輪收斂":"")+"）":
+    '<span class="err">✗ 解碼失敗</span>，殘留 '+decE+" 個位元錯誤"+(dec.converged?"（收斂到錯誤碼字）":"（未收斂，syndrome="+dec.syndrome+"）")+"。提高 E<sub>b</sub>/N₀ 或迭代次數再試。";
+  renderBits($("txBits"),cw,null);renderBits($("rxBits"),ch.hard,cw);renderBits($("decBits"),dec.bits,cw);
+  state.last={cw:cw,hard:ch.hard,dec:dec.bits};
+}
+function setupSmall(){
+  state.small=makeLDPC(24,3,6,777);
+  var rng=mulberry32(4242),cw=encodeRandom(state.small,rng);
+  var ch=channelLLR(state.small,cw,2.5,"awgn",rng);
+  var dec=decodeLLR(state.small,ch.llr,{method:"sum-product",maxIter:30,snapshots:true});
+  state.smallSnapshots=dec.snapshots;state.smallCw=cw;state.smallIdx=0;
+  drawTanner();
+}
+function drawTanner(){
+  var c=$("tannerCanvas");if(!c||!c.getContext)return;var ctx=c.getContext("2d");if(!ctx)return;
+  var W=c.width,H=c.height,code=state.small,snap=state.smallSnapshots[state.smallIdx];
+  ctx.clearRect(0,0,W,H);
+  var vx=function(i){return 50+(W-100)*i/(code.n-1);};
+  var cx=function(i){return 50+(W-100)*i/(code.m-1);};
+  var vy=80,cy=H-80;
+  ctx.strokeStyle="rgba(61,220,151,0.28)";ctx.lineWidth=1;
+  for(var v=0;v<code.n;v++)code.varChecks[v].forEach(function(cc){ctx.beginPath();ctx.moveTo(vx(v),vy);ctx.lineTo(cx(cc),cy);ctx.stroke();});
+  ctx.fillStyle="#93bda9";ctx.font="13px system-ui";ctx.fillText("變數節點 v（"+code.n+"）",50,34);ctx.fillText("校驗節點 c（"+code.m+"）",50,H-24);
+  for(v=0;v<code.n;v++){
+    var mag=Math.min(Math.abs(snap.total[v]),12),r=6+mag*0.9;
+    ctx.beginPath();ctx.arc(vx(v),vy,r,0,7);
+    ctx.fillStyle=snap.hard[v]!==state.smallCw[v]?"#ff7a90":(snap.hard[v]?"#ffd166":"#3ddc97");ctx.fill();
+    ctx.fillStyle="#03240f";ctx.font="bold 10px system-ui";ctx.fillText(snap.hard[v],vx(v)-3,vy+3);
+  }
+  for(var cc2=0;cc2<code.m;cc2++){
+    var s=0;code.checkVars[cc2].forEach(function(vv){s^=snap.hard[vv];});
+    ctx.fillStyle=s?"#ff7a90":"#24503d";ctx.fillRect(cx(cc2)-11,cy-11,22,22);
+    ctx.fillStyle=s?"#2b000a":"#e6fff3";ctx.font="bold 11px system-ui";ctx.fillText(s,cx(cc2)-3,cy+4);
+  }
+  var errs=0;snap.hard.forEach(function(b,i){if(b!==state.smallCw[i])errs++;});
+  $("stepInfo").textContent="小碼迭代 "+snap.iter+" / "+(state.smallSnapshots.length-1)+"：syndrome 重量 "+snap.syn+"，位元錯誤 "+errs+"。圓＝變數節點（紅＝錯誤），方＝校驗節點（紅＝未滿足）。";
+}
+function drawBER(){
+  var c=$("berCanvas");if(!c||!c.getContext)return;var ctx=c.getContext("2d");if(!ctx)return;
+  var W=c.width,H=c.height,pad=58;ctx.clearRect(0,0,W,H);
+  var xmin=-1,xmax=6,ymin=-6,ymax=0;
+  function X(v){return pad+(W-pad-20)*(v-xmin)/(xmax-xmin);}
+  function Y(ber){var l=Math.log10(Math.max(ber,1e-6));return (H-pad)-(H-pad-24)*(l-ymin)/(ymax-ymin);}
+  ctx.strokeStyle="#24503d";ctx.fillStyle="#93bda9";ctx.font="12px system-ui";
+  for(var e=0;e>=-6;e--){var y=Y(Math.pow(10,e));ctx.beginPath();ctx.moveTo(pad,y);ctx.lineTo(W-14,y);ctx.stroke();ctx.fillText("1e"+e,8,y+4);}
+  for(var db=-1;db<=6;db++)ctx.fillText(db+"",X(db)-4,H-pad+18);
+  ctx.fillText("Eb/N0 (dB)",W-110,H-10);ctx.fillText("BER",10,20);
+  ctx.strokeStyle="#8a9a92";ctx.lineWidth=2;ctx.beginPath();
+  for(var x=-1;x<=6.001;x+=0.1){var px=X(x),py=Y(uncodedBer(x));x===-1?ctx.moveTo(px,py):ctx.lineTo(px,py);}
+  ctx.stroke();ctx.fillStyle="#8a9a92";ctx.fillText("未編碼 BPSK",X(3.4),Y(uncodedBer(3.4))-10);
+  if(state.ber){
+    ctx.strokeStyle="#3ddc97";ctx.lineWidth=2.5;ctx.beginPath();
+    state.ber.forEach(function(p,i){var ber=p.ber>0?p.ber:1/p.totalBits;var px=X(p.ebn0),py=Y(ber);i?ctx.lineTo(px,py):ctx.moveTo(px,py);});
+    ctx.stroke();
+    state.ber.forEach(function(p){var ber=p.ber>0?p.ber:1/p.totalBits;
+      ctx.beginPath();ctx.arc(X(p.ebn0),Y(ber),5,0,7);ctx.fillStyle=p.ber>0?"#3ddc97":"#ffd166";ctx.fill();});
+    ctx.fillStyle="#3ddc97";ctx.fillText("LDPC 解碼後（黃點＝0 錯誤上限）",pad+12,28);
+  }
+}
+function runBER(){
+  if(!state.code)buildCode();
+  var s=settings(),frames=parseInt($("frames").value,10);
+  $("berNote").textContent="模擬中…（n="+state.code.n+"，每點 "+frames+" 幀）";
+  setTimeout(function(){
+    var points=[-1,-0.5,0,0.5,1,1.5,2,2.5,3,3.5,4,5];
+    state.ber=simulateBER(state.code,points,frames,{channel:s.channel,method:s.method,maxIter:s.iters,seed:31337});
+    drawBER();
+    $("berTable").textContent=state.ber.map(function(p){
+      return p.ebn0.toFixed(1)+"dB: BER="+(p.ber>0?p.ber.toExponential(2):"0 (<"+(1/p.totalBits).toExponential(1)+")")+" FER="+p.fer.toFixed(3);
+    }).join("　");
+    $("berNote").textContent="完成：n="+state.code.n+"、碼率 "+state.code.rate.toFixed(3)+"、"+s.method+"、每點 "+frames+" 幀 Monte Carlo 實測（教學模型）。灰線＝未編碼 BPSK 理論值；黃點＝該點 0 位元錯誤，以 1/總位元數為上限繪製。";
+  },30);
+}
+function init(){
+  buildCode();setupSmall();runFrame();drawBER();
+  $("codeSel").addEventListener("change",function(){buildCode();runFrame();});
+  $("ebn0").addEventListener("input",function(){$("ebn0Val").textContent=parseFloat($("ebn0").value).toFixed(2)+" dB";});
+  $("iters").addEventListener("input",function(){$("itersVal").textContent=$("iters").value;});
+  $("decodeBtn").addEventListener("click",runFrame);
+  $("newCodeBtn").addEventListener("click",function(){state.seed=(Math.random()*1e9)|0;buildCode();runFrame();});
+  $("stepBtn").addEventListener("click",function(){
+    state.smallIdx=(state.smallIdx+1)%state.smallSnapshots.length;drawTanner();});
+  $("berBtn").addEventListener("click",runBER);
+}
+window.__app={makeLDPC:makeLDPC,encodeRandom:encodeRandom,syndromeWeight:syndromeWeight,channelLLR:channelLLR,
+  decodeLLR:decodeLLR,simulateBER:simulateBER,uncodedBer:uncodedBer,qFunction:qFunction,mulberry32:mulberry32,state:state};
+init(); /* script sits at end of <body>: DOM above is already parsed, so render the initial state synchronously instead of waiting for DOMContentLoaded */
+</script>
+</body>
+</html>
